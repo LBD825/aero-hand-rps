@@ -157,8 +157,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SIM = os.path.join(ROOT, "sim2real")
 CFG = os.path.join(SIM, ".rps_llm.json")
 
-FLASH_BASE = os.environ.get("DEEPSEEK_BASE", "https://api.deepseek.com/v1")
-FLASH_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
+# 本地配置桥接：OpenAI 兼容模型的 base/model/timeout 可放 sim2real/.rps_llm.json。
+# 优先级：环境变量 > 配置文件 > 内置默认；配置文件不存在时行为与原来完全一致。
+def _read_cfg():
+    try:
+        if os.path.exists(CFG):
+            with open(CFG, encoding="utf-8") as f:
+                return json.load(f) or {}
+    except Exception:
+        pass
+    return {}
+
+
+_CFG_DATA = _read_cfg()
+FLASH_BASE = (os.environ.get("DEEPSEEK_BASE") or _CFG_DATA.get("base")
+              or "https://api.deepseek.com/v1")
+FLASH_MODEL = (os.environ.get("DEEPSEEK_MODEL") or _CFG_DATA.get("model")
+               or "deepseek-flash")
+FLASH_TIMEOUT = float(_CFG_DATA.get("flash_timeout", 3.0))
+# 超时重试：默认 False（保持原行为：超时即降级，秒级预算优先）；配置可开 true
+RETRY_ON_TIMEOUT = bool(_CFG_DATA.get("retry_on_timeout", False))
 LOCAL_BASE = os.environ.get("OLLAMA_BASE", "http://127.0.0.1:11434/v1")
 LOCAL_MODEL = os.environ.get("OLLAMA_MODEL", "deepseek-r1:8b_m")
 DEFAULT_KEY_FILE = r"D:\大肥鱼\deepseek-key.txt"
@@ -289,13 +307,18 @@ class LLMDecider:
     """
 
     def __init__(self, strategy_md: str | None = None, timeout=None,
-                 prefer="flash", key=None, flash_timeout=3.0, local_timeout=8.0,
-                 allow_local=None):
+                 prefer="flash", key=None, flash_timeout=None, local_timeout=8.0,
+                 allow_local=None, retry_on_timeout=None):
+        if flash_timeout is None:            # 未显式传 → 用本机配置（默认 3.0）
+            flash_timeout = FLASH_TIMEOUT
         if timeout is not None:              # 兼容：老调用只传一个 timeout
             flash_timeout = local_timeout = timeout
         self.flash_timeout = float(flash_timeout)
         self.local_timeout = float(local_timeout)
         self.timeout = self.flash_timeout    # 旧字段保留（有地方读它）
+        # 超时重试：默认取本机配置（默认 False=原行为），可显式传参覆盖
+        self.retry_on_timeout = (RETRY_ON_TIMEOUT if retry_on_timeout is None
+                                 else bool(retry_on_timeout))
         self.prefer = prefer                 # flash | local（prefer=local 仍需 allow_local）
         # 默认 False：用户拍板"不走本地"；离线演示时用参数或环境变量打开
         self.allow_local = ((os.environ.get("RPS_ALLOW_LOCAL") == "1")
@@ -358,8 +381,10 @@ class LLMDecider:
                 text, dt, usage = _post(base, model, key, messages, timeout)
             except LLMError as e:
                 last = e
-                transient = any(code in str(e) for code in ("HTTP 429", "HTTP 500",
-                                                            "HTTP 502", "HTTP 503", "HTTP 504"))
+                # 超时重试默认关（原行为）；只有显式开启才把超时当 transient
+                transient = ((self.retry_on_timeout and isinstance(e, LLMTimeout)) or
+                             any(code in str(e) for code in ("HTTP 429", "HTTP 500",
+                                                             "HTTP 502", "HTTP 503", "HTTP 504")))
                 if attempt == 1 and transient:
                     time.sleep(retry_backoff)
                     continue
