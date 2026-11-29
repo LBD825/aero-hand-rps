@@ -153,7 +153,7 @@ def hints(history, my_moves):
                 f"{' ⇒ 连到 2 次以上，倾向他会换' if f['streak'] >= 2 else ''}")
     rows.append("- 多条互相矛盾时：选**样本最多**的那条；都不足就随机，别硬套。")
     return "\n".join(rows)
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 项目根
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 项目根（原少一层 dirname，指向 scripts/ 导致 sim2real/ 找不到）
 SIM = os.path.join(ROOT, "sim2real")
 CFG = os.path.join(SIM, ".rps_llm.json")
 
